@@ -79,6 +79,11 @@
   const sessionId = () => (S.meta.session && S.meta.session.date === today() ? S.meta.session.id : null);
   const rowsHere = () => { const s = sessionId(); return S.rows.filter(r => r.session === s && r.drill === ui.drill.name); };
 
+  // A stopwatch drill with a `time` variable records on STOP: the first time variable takes the clock value.
+  const stopVar = d => (d && d.setup.timer.mode === 'stopwatch' && d.variables.find(v => v.type === 'time')) || null;
+  const sprintVar = d => d.variables.find(v => v.type === 'count' && v.label.toLowerCase() === 'sprints') || null;
+  const lastUndo = () => { const id = [].concat(ui.undo[ui.undo.length - 1] || [])[0]; return id ? S.rows.find(r => r.id === id) || null : null; };
+
   function addRow(drill, round, variable, value, t) {
     const row = { id: uid(), device: S.meta.device, time: C.isoLocal(), session: ensureSession(), drill, round, variable, value, t };
     S.rows.push(row);
@@ -137,7 +142,8 @@
   }
   function timerStart() {
     initAudio();
-    if (rowsHere().some(r => r.round === ui.round)) ui.round++;
+    // STOP-recorded drills keep one round, so every sprint lands on one spreadsheet line (median + quartiles).
+    if (!stopVar(ui.drill) && rowsHere().some(r => r.round === ui.round)) ui.round++;
     Object.assign(timer, { running: true, start: Date.now(), elapsed: 0, done: false, lastBeep: null, cue: '' });
     clearInterval(timer.iv);
     timer.iv = setInterval(tick, 50);
@@ -230,7 +236,7 @@
     const tm = d.setup.timer;
     let h = `<div class="rec-head"><button class="btn" data-act="back">‹ Drills</button><h1>${esc(d.name)}</h1></div><p class="sub">${esc(d.contents)}</p>`;
     h += `<div class="clockbox"><div id="clock" class="${timer.done ? 'done' : ''}">${clockText()}</div><div class="sub">${subline}${tm.mode === 'countdown' ? ` · ${tm.seconds} s countdown` : ' · stopwatch'}</div>`;
-    h += `<button class="btn primary" data-act="${timer.running ? 'stop' : 'start'}">${timer.running ? 'STOP' : timer.start ? 'START next round' : 'START'}</button>`;
+    h += `<button class="btn primary" data-act="${timer.running ? 'stop' : 'start'}">${timer.running ? (stopVar(d) ? 'STOP · save time' : 'STOP') : timer.start ? (stopVar(d) ? 'START next' : 'START next round') : 'START'}</button>`;
     if (d.setup.cues.length) h += `<div id="cue">${esc(timer.cue)}</div>`;
     h += '</div>';
     for (const w of b.warnings) h += `<div class="banner">${esc(w)}</div>`;
@@ -246,8 +252,11 @@
         const lab = v.label.toLowerCase();
         let s = '', warn = false;
         if (lab === 'sprints') { s = `today ${b.sprintsToday}/${S.meta.caps.sprintsPerDay}`; warn = b.sprintsToday >= S.meta.caps.sprintsPerDay; }
+        if (lab === 'sprints' && stopVar(d)) s += ' · STOP adds 1';
         if (lab === 'strikes') { s = `session ${b.strikesSession}/${S.meta.caps.strikesPerSession}`; warn = b.strikesSession >= S.meta.caps.strikesPerSession; }
         h += `<button class="tap${warn ? ' warn' : ''}" data-act="tap" data-i="${i}" data-v="1">${L} +1<span class="n">${x.sum}</span>${s ? `<span class="s">${s}</span>` : ''}</button>`;
+      } else if (v.type === 'time' && v === stopVar(d)) {
+        h += `<div class="field wide"><div class="lab">${L} <span class="sub">STOP saves the time</span></div><div>${x.values.length ? esc(x.values.map(n => n + ' s').join(', ')) : '–'}</div></div>`;
       } else if (v.type === 'time') {
         h += `<button class="tap" data-act="time" data-i="${i}">${L}: take time<span class="s">${x.values.length ? esc(x.values.map(n => n + ' s').join(', ')) : 'saves the stopwatch value'}</span></button>`;
       } else if (v.type === 'scale') {
@@ -261,7 +270,7 @@
       }
     });
     h += '</div>';
-    const last = ui.undo.length ? S.rows.find(r => r.id === ui.undo[ui.undo.length - 1]) : null;
+    const last = lastUndo();
     h += `<div class="rec-foot"><button class="btn" data-act="undo" ${last ? '' : 'disabled'}>Undo${last ? ` last: ${esc(last.variable)} ${esc(describe(last))}` : ''}</button>${resetBtn(here.length)}<button class="btn" data-act="end">End session</button></div>`;
     return h;
   }
@@ -280,10 +289,10 @@
       const c = here.filter(r => r.variable === v.label).length;
       const cap = v.label === 'sprints' ? `<span class="s">today ${b.sprintsToday}/${S.meta.caps.sprintsPerDay}</span>` : '';
       const cls = (i === ui.pulse ? ' pulse' : '') + (n > 3 && n % 2 && i === n - 1 ? ' wide' : '') + (cap && b.sprintsToday >= S.meta.caps.sprintsPerDay ? ' warn' : '');
-      h += `<button class="tap${cls}" data-act="tap" data-i="${i}" data-v="1">${esc(v.label)}<span class="n">${c}</span>${cap}</button>`;
+      h += `<button class="tap c${i % 6}${cls}" data-act="tap" data-i="${i}" data-v="1">${esc(v.label)}<span class="n">${c}</span>${cap}</button>`;
     });
     h += '</div>';
-    const last = ui.undo.length ? S.rows.find(r => r.id === ui.undo[ui.undo.length - 1]) : null;
+    const last = lastUndo();
     h += `<div class="rec-foot"><button class="btn" data-act="undo" ${last ? '' : 'disabled'}>Undo${last ? ` last: ${esc(last.variable)}` : ''}</button>${resetBtn(here.length)}<button class="btn" data-act="end">End session</button></div></div>`;
     ui.pulse = null;
     return h;
@@ -509,7 +518,16 @@
     },
     back() { leaveDrill(); },
     start() { ui.flash = null; timerStart(); },
-    stop() { timerStop(false); },
+    stop() {
+      const was = timer.running, tv = stopVar(ui.drill);
+      timerStop(false);
+      if (!was || !tv) return;
+      // One STOP = one sprint: the shown clock value → the time variable, and +1 on the sprints count when the drill has one.
+      const sec = stamp(), ids = [addRow(ui.drill.name, ui.round, tv.label, sec, sec).id];
+      const sp = sprintVar(ui.drill);
+      if (sp) ids.push(addRow(ui.drill.name, ui.round, sp.label, 1, sec).id);
+      ui.undo.push(ids);
+    },
     tap(el) {
       const v = ui.drill.variables[+el.dataset.i];
       const row = addRow(ui.drill.name, ui.round, v.label, +el.dataset.v, stamp());
@@ -537,8 +555,9 @@
     undo() {
       const id = ui.undo.pop();
       if (!id) return;
-      S.rows = S.rows.filter(r => r.id !== id);
-      DB.del('rows', id);
+      const ids = [].concat(id); // a STOP that saved a time and a sprint undoes as one step
+      S.rows = S.rows.filter(r => !ids.includes(r.id));
+      DB.delMany('rows', ids);
     },
     reset() {
       if (ui.confirmDel !== 'reset') { ui.confirmDel = 'reset'; return; }

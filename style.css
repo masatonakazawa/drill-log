@@ -144,6 +144,15 @@ main.fill { display: flex; flex-direction: column; padding-bottom: calc(16px + e
 .practice .pad.one { grid-template-columns: 1fr; }
 .practice .tap { min-height: 96px; font-size: 24px; overflow-wrap: anywhere; }
 .practice .tap .n { font-size: 52px; }
+/* each practice button = a rounded box in its own colour (border + light tint) */
+.practice .tap { border: 4px solid var(--c, var(--border)); border-radius: 20px; background: color-mix(in srgb, var(--c, transparent) 14%, var(--surface)); }
+.practice .tap:active { background: color-mix(in srgb, var(--c, transparent) 32%, var(--surface)); }
+.practice .tap.c0 { --c: #2f6fde; }
+.practice .tap.c1 { --c: #e8730c; }
+.practice .tap.c2 { --c: #1a9e4b; }
+.practice .tap.c3 { --c: #8e4ec6; }
+.practice .tap.c4 { --c: #d03b3b; }
+.practice .tap.c5 { --c: #0f9aa8; }
 .tap.pulse { animation: pulse 0.25s ease-out; }
 @keyframes pulse { from { background: var(--press); transform: scale(0.95); } to { transform: scale(1); } }
 .practice-card { border-width: 2px; border-color: var(--accent); }
