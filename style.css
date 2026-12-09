@@ -134,7 +134,7 @@ pre {
 .scale { display: flex; gap: 8px; }
 .scale button { flex: 1; min-height: 56px; border: 2px solid var(--border); border-radius: 12px; background: var(--surface); font-weight: 700; font-size: 20px; }
 .scale button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
-.rec-foot { display: flex; gap: 10px; margin-top: 14px; }
+.rec-foot { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 .rec-foot .btn { flex: 1; }
 
 /* ----- practice mode: the count buttons fill the screen ----- */

@@ -11,7 +11,7 @@
     'Recovery start | Face the wall, toss over own head, turn, sprint, control before the second bounce | control:hit/miss; sprints:count | stopwatch',
     'Ball in behind | Server sends the ball past the player; turn, win the ball, pass into the mini gate within 5 s | gate:hit/miss; sprints:count | 5s',
     'Scan rep | Pass to wall, look over shoulder, name the called cone colour before the ball returns | named:hit/miss; calls:count | 30s; cues=red/blue/yellow/green; gap=3-6s',
-    'Baseline 10 m sprint | Filmed; read the time off the video | time10m:number; sprints:count | stopwatch',
+    'Baseline 10 m sprint | Hand-timed: START on the first move, take time at the 10 m line | time10m:time; sprints:count | stopwatch',
   ].join('\n');
 
   // ---------- storage ----------
@@ -129,6 +129,8 @@
     return `${m}:${String(s).padStart(2, '0')}.${d}`;
   };
   const elapsedNow = () => (timer.running ? Date.now() - timer.start : timer.elapsed);
+  // Clock value in seconds (0.1 s) for a record's t: the running clock, or the stopped value after STOP; null before the first START.
+  const stamp = () => (timer.start ? Math.round(elapsedNow() / 100) / 10 : null);
   function clockText() {
     const tm = ui.drill.setup.timer;
     return tm.mode === 'countdown' ? fmt(tm.seconds * 1000 - elapsedNow() + (timer.running ? 99 : 0)) : fmt(elapsedNow());
@@ -260,9 +262,11 @@
     });
     h += '</div>';
     const last = ui.undo.length ? S.rows.find(r => r.id === ui.undo[ui.undo.length - 1]) : null;
-    h += `<div class="rec-foot"><button class="btn" data-act="undo" ${last ? '' : 'disabled'}>Undo${last ? ` last: ${esc(last.variable)} ${esc(describe(last))}` : ''}</button><button class="btn" data-act="end">End session</button></div>`;
+    h += `<div class="rec-foot"><button class="btn" data-act="undo" ${last ? '' : 'disabled'}>Undo${last ? ` last: ${esc(last.variable)} ${esc(describe(last))}` : ''}</button>${resetBtn(here.length)}<button class="btn" data-act="end">End session</button></div>`;
     return h;
   }
+
+  const resetBtn = n => `<button class="btn danger" data-act="reset" ${n ? '' : 'disabled'}>${ui.confirmDel === 'reset' ? `Tap again → delete ${n} record${n === 1 ? '' : 's'}` : 'Reset'}</button>`;
 
   function viewPractice() {
     const d = ui.drill, here = rowsHere(), n = d.variables.length;
@@ -270,6 +274,7 @@
     let h = '<div class="practice"><div class="rec-head"><button class="btn" data-act="back">‹ Back</button><h1>Practice</h1><button class="btn" data-act="practiceEdit">Edit buttons</button></div>';
     h += `<p class="sub">${here.length} action${here.length === 1 ? '' : 's'} this session</p>`;
     for (const w of b.warnings) h += `<div class="banner">${esc(w)}</div>`;
+    if (ui.flash) h += `<div class="banner">${esc(ui.flash)}</div>`;
     h += `<div class="pad${n === 3 ? ' one' : ''}">`;
     d.variables.forEach((v, i) => {
       const c = here.filter(r => r.variable === v.label).length;
@@ -279,7 +284,7 @@
     });
     h += '</div>';
     const last = ui.undo.length ? S.rows.find(r => r.id === ui.undo[ui.undo.length - 1]) : null;
-    h += `<div class="rec-foot"><button class="btn" data-act="undo" ${last ? '' : 'disabled'}>Undo${last ? ` last: ${esc(last.variable)}` : ''}</button><button class="btn" data-act="end">End session</button></div></div>`;
+    h += `<div class="rec-foot"><button class="btn" data-act="undo" ${last ? '' : 'disabled'}>Undo${last ? ` last: ${esc(last.variable)}` : ''}</button>${resetBtn(here.length)}<button class="btn" data-act="end">End session</button></div></div>`;
     ui.pulse = null;
     return h;
   }
@@ -410,8 +415,8 @@
     h += '<h2>Export</h2><div class="card"><div class="row">';
     h += `<div><label for="xfrom">From</label><input type="date" id="xfrom"></div><div><label for="xto">To</label><input type="date" id="xto"></div>`;
     h += `<div><label for="xdrill">Drill</label><select id="xdrill"><option value="">All drills</option>${S.drills.map(d => `<option>${esc(d.name)}</option>`).join('')}</select></div></div>`;
-    h += '<div class="row" style="margin-top:12px"><button class="btn primary" data-act="export" data-f="json">JSON (backup)</button><button class="btn" data-act="export" data-f="csv">CSV</button><button class="btn" data-act="export" data-f="md">Markdown</button></div>';
-    h += '<p class="sub">Empty dates = everything. JSON carries drills + records and can be imported; CSV and Markdown are for reading.</p></div>';
+    h += '<div class="row" style="margin-top:12px"><button class="btn primary" data-act="export" data-f="json">JSON (backup)</button><button class="btn" data-act="export" data-f="wide">Spreadsheet</button><button class="btn" data-act="export" data-f="csv">Raw CSV</button><button class="btn" data-act="export" data-f="md">Markdown</button></div>';
+    h += '<p class="sub">Empty dates = everything. JSON carries drills + records and can be imported. Spreadsheet = a CSV table with one line per round and one column set per variable; Raw CSV = one line per tap.</p></div>';
     h += '<h2>Import</h2><div class="card"><input type="file" id="imp" accept=".json,application/json"><p class="sub">Merges a JSON export from another device. Existing records stay; duplicates are skipped.</p></div>';
     h += `<h2>This device</h2><div class="card"><label for="dev">Device name (saved in every record)</label><input type="text" id="dev" value="${esc(S.meta.device)}" autocapitalize="off">`;
     h += '<div class="row">';
@@ -507,7 +512,7 @@
     stop() { timerStop(false); },
     tap(el) {
       const v = ui.drill.variables[+el.dataset.i];
-      const row = addRow(ui.drill.name, ui.round, v.label, +el.dataset.v, timer.start ? Math.round((Date.now() - timer.start) / 100) / 10 : null);
+      const row = addRow(ui.drill.name, ui.round, v.label, +el.dataset.v, stamp());
       ui.undo.push(row.id); ui.flash = null;
       if (ui.drill.practice) ui.pulse = +el.dataset.i;
     },
@@ -521,7 +526,7 @@
       const inp = $('#in' + el.dataset.i), n = parseFloat(inp.value);
       if (inp.value.trim() === '' || Number.isNaN(n)) { ui.flash = 'Type a number first.'; return; }
       const v = ui.drill.variables[+el.dataset.i];
-      ui.undo.push(addRow(ui.drill.name, ui.round, v.label, n, timer.start ? Math.round((Date.now() - timer.start) / 100) / 10 : null).id); ui.flash = null;
+      ui.undo.push(addRow(ui.drill.name, ui.round, v.label, n, stamp()).id); ui.flash = null;
     },
     note(el) {
       const inp = $('#in' + el.dataset.i), text = inp.value.trim();
@@ -534,6 +539,16 @@
       if (!id) return;
       S.rows = S.rows.filter(r => r.id !== id);
       DB.del('rows', id);
+    },
+    reset() {
+      if (ui.confirmDel !== 'reset') { ui.confirmDel = 'reset'; return; }
+      ui.confirmDel = null;
+      const ids = new Set(rowsHere().map(r => r.id));
+      S.rows = S.rows.filter(r => !ids.has(r.id));
+      DB.delMany('rows', [...ids]);
+      timerReset();
+      ui.round = 1; ui.undo = [];
+      ui.flash = `Reset: deleted ${ids.size} record${ids.size === 1 ? '' : 's'} of this session.`;
     },
     end() {
       if (!sessionId()) return;
@@ -605,10 +620,11 @@
       const stamp = today();
       let ok;
       if (f === 'csv') ok = await deliver(`drill-log-${stamp}.csv`, C.toCSV(rows), 'text/csv');
+      else if (f === 'wide') ok = await deliver(`drill-log-table-${stamp}.csv`, '﻿' + C.toWide(rows, S.drills), 'text/csv'); // BOM → Excel reads UTF-8
       else if (f === 'md') ok = await deliver(`drill-log-${stamp}.md`, C.toMD(rows, S.drills, S.meta.caps), 'text/plain');
       else ok = await deliver(`drill-log-${stamp}.json`, C.toJSON({ drills: S.drills, rows }), 'application/json');
       if (ok && f === 'json' && !from && !to && !drill) { S.meta.lastExport = C.isoLocal(); saveMeta(); }
-      ui.dataMsg = ok ? `<div class="banner ok">Exported ${rows.length} records as ${f.toUpperCase()}.</div>` : null;
+      ui.dataMsg = ok ? `<div class="banner ok">Exported ${rows.length} records as ${f === 'wide' ? 'a spreadsheet' : f.toUpperCase()}.</div>` : null;
       render();
       return false;
     },
@@ -625,7 +641,7 @@
     }
     const el = e.target.closest('[data-act]');
     if (!el || el.disabled) return;
-    if (el.dataset.act !== 'archive' && el.dataset.act !== 'delSession') ui.confirmDel = null;
+    if (!['archive', 'delSession', 'reset'].includes(el.dataset.act)) ui.confirmDel = null;
     const fn = actions[el.dataset.act];
     if (!fn) return;
     const out = fn(el);

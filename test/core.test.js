@@ -131,4 +131,25 @@ test('json export → merge: no duplicates, new rows only', () => {
   assert.throws(() => C.merge(state, { hello: 1 }));
 });
 
+test('wide table: one line per round, empty cells, quartiles, session pain', () => {
+  const drills = C.parseDrills(PIPE).drills;
+  const mk = (drill, round, variable, value, session = '2026-12-09#1') => ({ id: Math.random(), device: 'ipad', time: '2026-12-09T10:00:00+00:00', session, drill, round, variable, value, t: null });
+  const rs = [
+    mk('Wall two-touch', 1, 'gate', 1), mk('Wall two-touch', 1, 'gate', 1), mk('Wall two-touch', 1, 'gate', 0), mk('Wall two-touch', 1, 'calls', 1), mk('Wall two-touch', 1, 'calls', 1),
+    mk('Wall two-touch', 2, 'gate', 0),
+    ...[2.0, 2.2, 2.4, 2.6, 3.0].map(v => mk('Baseline 10 m sprint', 1, 'time10m', v)),
+    mk('Old drill', 1, 'carry', 1),
+    mk('', 0, 'pain', 1), mk('', 0, 'note', 'tired, late'),
+    mk('', 0, 'pain', 2, '2026-12-10#1'),
+  ];
+  const lines = C.toWide(rs, drills).trim().split('\r\n');
+  assert.strictEqual(lines[0], 'date,session,device,drill,round,gate hit,gate miss,gate %,calls,sprints,time10m median,"time10m [max, Q3, Q1, min]",carry,pain,note');
+  assert.strictEqual(lines.length, 6);
+  assert.strictEqual(lines[1], '2026-12-09,1,ipad,Baseline 10 m sprint,1,,,,,,2.4,"[3, 2.6, 2.2, 2]",,1,"tired, late"');
+  assert.strictEqual(lines[2], '2026-12-09,1,ipad,Old drill,1,,,,,,,,1,1,"tired, late"');
+  assert.strictEqual(lines[3], '2026-12-09,1,ipad,Wall two-touch,1,2,1,67,2,,,,,1,"tired, late"');
+  assert.strictEqual(lines[4], '2026-12-09,1,ipad,Wall two-touch,2,0,1,0,,,,,,1,"tired, late"');
+  assert.strictEqual(lines[5], '2026-12-10,1,ipad,,,,,,,,,,,2,');
+});
+
 console.log(`\n${n} tests passed`);

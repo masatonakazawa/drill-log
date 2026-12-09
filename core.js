@@ -355,6 +355,73 @@
     return out.join('\n');
   }
 
+  /** Quantile of an ascending list, linear interpolation (same rule as Excel QUARTILE.INC). */
+  function quantile(sorted, p) {
+    const i = (sorted.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i);
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+  }
+
+  /**
+   * Spreadsheet layout: one line per session × device × drill × round, one column set per variable.
+   * hit/miss → hit, miss, %; count → sum; time / number / scale → median and "[max, Q3, Q1, min]"; note → text.
+   * A variable with no taps in a round leaves its cells empty. Session pain and note repeat on each line of the session.
+   */
+  function toWide(rows, drills) {
+    const defs = new Map(drills.map(d => [d.name, d]));
+    const kind = t => (t === 'hit/miss' ? 'hm' : t === 'count' ? 'count' : t === 'note' ? 'note' : 'num');
+    const r2 = v => Math.round(v * 100) / 100;
+    const real = rows.filter(r => r.drill);
+    const byDrill = groupBy(real, r => r.drill);
+    const kinds = new Map(); // drill + label → kind
+    const groups = [], seen = new Set();
+    const add = (drill, label, k) => {
+      kinds.set(drill + '\u0000' + label, k);
+      if (!seen.has(k + '\u0000' + label)) { seen.add(k + '\u0000' + label); groups.push({ label, kind: k }); }
+    };
+    for (const d of drills) if (byDrill.has(d.name)) for (const v of d.variables) add(d.name, v.label, kind(v.type));
+    for (const [name, drs] of byDrill) {
+      for (const [label, rs] of groupBy(drs, r => r.variable)) {
+        if (!kinds.has(name + '\u0000' + label)) add(name, label, kind(inferType(rs.map(r => r.value))));
+      }
+    }
+    const header = ['date', 'session', 'device', 'drill', 'round'];
+    for (const g of groups) {
+      if (g.kind === 'hm') header.push(`${g.label} hit`, `${g.label} miss`, `${g.label} %`);
+      else if (g.kind === 'num') header.push(`${g.label} median`, `${g.label} [max, Q3, Q1, min]`);
+      else header.push(g.label);
+    }
+    header.push('pain', 'note');
+
+    const sKey = r => r.session + '\u0000' + (r.device || '');
+    const sessionRows = groupBy(rows.filter(r => !r.drill), sKey);
+    const units = [...groupBy(real, r => [sKey(r), r.drill, r.round].join('\u0000')).values()];
+    for (const [k, rs] of sessionRows) if (!real.some(r => sKey(r) === k)) units.push([{ ...rs[0], drill: '', round: '' }]);
+    units.sort((a, b) => sessionOrder(a[0].session, b[0].session) || String(a[0].device).localeCompare(String(b[0].device))
+      || a[0].drill.localeCompare(b[0].drill) || a[0].round - b[0].round);
+
+    const lines = units.map(u => {
+      const f = u[0], [date, n] = f.session.split('#');
+      const line = [date, n || 1, f.device || '', f.drill, f.round];
+      for (const g of groups) {
+        const mine = f.drill && kinds.get(f.drill + '\u0000' + g.label) === g.kind ? u.filter(r => r.variable === g.label) : [];
+        if (g.kind === 'hm') {
+          const h = mine.filter(r => r.value === 1).length, m = mine.filter(r => r.value === 0).length;
+          if (h + m) line.push(h, m, Math.round((h / (h + m)) * 100)); else line.push('', '', '');
+        } else if (g.kind === 'num') {
+          const v = mine.map(r => num(r.value)).filter(x => !Number.isNaN(x)).sort((a, b) => a - b);
+          if (v.length) line.push(r2(quantile(v, 0.5)), `[${[v[v.length - 1], quantile(v, 0.75), quantile(v, 0.25), v[0]].map(r2).join(', ')}]`);
+          else line.push('', '');
+        } else if (g.kind === 'count') line.push(mine.length ? sum(mine.map(r => num(r.value))) : '');
+        else line.push(mine.map(r => String(r.value).replace(/\r?\n/g, ' ')).join(' / '));
+      }
+      const sr = sessionRows.get(sKey(f)) || [];
+      line.push(sr.filter(r => r.variable === 'pain').map(r => r.value).join(', '));
+      line.push(sr.filter(r => r.variable === 'note').map(r => String(r.value).replace(/\r?\n/g, ' ')).join(' / '));
+      return line;
+    });
+    return [header].concat(lines).map(l => l.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  }
+
   /** Merge imported drills and rows into the state. Rows dedupe by id; a drill with the same name is replaced when the import is newer. */
   function merge(state, incoming) {
     if (!incoming || !Array.isArray(incoming.rows)) throw new Error('not a Drill Log json file');
@@ -372,7 +439,7 @@
   const Core = {
     DEFAULT_CAPS, detectDelim, splitLine, parseDrills, drillToLine, varToText, setupToText,
     isoLocal, weekStart, budget, roundStats, roundScores, metricsFor, sessionMetric, trend, weekly,
-    toCSV, toJSON, toMD, merge, sessionOrder,
+    toCSV, toWide, toJSON, toMD, merge, sessionOrder,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;
