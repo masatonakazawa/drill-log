@@ -49,13 +49,15 @@
   };
 
   const S = { drills: [], rows: [], meta: { device: '', caps: { ...C.DEFAULT_CAPS }, session: null, lastExport: null }, storageError: null, persisted: null };
-  const ui = { tab: 'record', drill: null, round: 1, undo: [], flash: null, tr: {}, drillText: '', drillMsg: null, dataMsg: null, confirmDel: null };
+  const ui = { tab: 'record', drill: null, round: 1, undo: [], flash: null, tr: {}, drillText: '', drillMsg: null, dataMsg: null, confirmDel: null, pEdit: false, pLabels: [], pulse: null };
   const timer = { running: false, start: null, elapsed: 0, done: false, lastBeep: null, iv: null, cueTo: null, cue: '' };
 
   const saveMeta = () => DB.put('meta', S.meta, 'meta');
   const today = () => C.isoLocal().slice(0, 10);
   const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
-  const activeDrills = () => S.drills.filter(d => !d.archived);
+  const activeDrills = () => S.drills.filter(d => !d.archived && !d.practice);
+  // Practice mode = one stored drill (flag practice) whose variables are all counts; rows reuse the drill row format.
+  const practiceDrill = () => S.drills.find(d => d.practice);
 
   function guessDevice() {
     const ua = navigator.userAgent;
@@ -178,9 +180,11 @@
   // ---------- views ----------
   function render() {
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
-    $('#tabs').hidden = ui.tab === 'record' && !!ui.drill;
+    $('#tabs').hidden = ui.tab === 'record' && (!!ui.drill || ui.pEdit);
     const keep = view.scrollTop;
-    view.innerHTML = ({ record: ui.drill ? viewRecord : viewHome, drills: viewDrills, trends: viewTrends, data: viewData })[ui.tab]();
+    const record = ui.pEdit ? viewPracticeEdit : !ui.drill ? viewHome : ui.drill.practice ? viewPractice : viewRecord;
+    view.classList.toggle('fill', ui.tab === 'record' && record === viewPractice);
+    view.innerHTML = ({ record, drills: viewDrills, trends: viewTrends, data: viewData })[ui.tab]();
     view.scrollTop = keep;
     if (ui.tab === 'trends') drawTip();
   }
@@ -199,6 +203,9 @@
     h += s
       ? `<div class="card"><div class="row"><div class="grow"><div class="name">Session ${esc(s.replace('#', ' · #'))}</div><div class="sub">${esc(budgetLine(b))}</div></div><button class="btn" data-act="end">End session</button></div></div>`
       : `<p class="sub">Tap a drill → a session starts. ${esc(budgetLine(b))}</p>`;
+    const p = practiceDrill();
+    const pn = s && p ? S.rows.filter(r => r.session === s && r.drill === p.name).length : 0;
+    h += `<button class="card practice-card" data-act="practice"><div class="name">Practice</div><div class="sub">${p ? esc(p.variables.map(v => v.label).join(' · ')) : 'Set up 3 to 6 action buttons → tap to count each action.'}</div>${pn ? `<div class="sub muted">${pn} taps this session</div>` : ''}</button>`;
     if (!drills.length) return h + '<div class="card">No drills yet. Open <b>Drills</b> and paste a drill line, or load the samples there.</div>';
     for (const d of drills) {
       const n = s ? S.rows.filter(r => r.session === s && r.drill === d.name).length : 0;
@@ -254,6 +261,36 @@
     h += '</div>';
     const last = ui.undo.length ? S.rows.find(r => r.id === ui.undo[ui.undo.length - 1]) : null;
     h += `<div class="rec-foot"><button class="btn" data-act="undo" ${last ? '' : 'disabled'}>Undo${last ? ` last: ${esc(last.variable)} ${esc(describe(last))}` : ''}</button><button class="btn" data-act="end">End session</button></div>`;
+    return h;
+  }
+
+  function viewPractice() {
+    const d = ui.drill, here = rowsHere(), n = d.variables.length;
+    const b = C.budget(S.rows, sessionId(), today(), S.meta.caps);
+    let h = '<div class="practice"><div class="rec-head"><button class="btn" data-act="back">‹ Back</button><h1>Practice</h1><button class="btn" data-act="practiceEdit">Edit buttons</button></div>';
+    h += `<p class="sub">${here.length} action${here.length === 1 ? '' : 's'} this session</p>`;
+    for (const w of b.warnings) h += `<div class="banner">${esc(w)}</div>`;
+    h += `<div class="pad${n === 3 ? ' one' : ''}">`;
+    d.variables.forEach((v, i) => {
+      const c = here.filter(r => r.variable === v.label).length;
+      const cap = v.label === 'sprints' ? `<span class="s">today ${b.sprintsToday}/${S.meta.caps.sprintsPerDay}</span>` : '';
+      const cls = (i === ui.pulse ? ' pulse' : '') + (n > 3 && n % 2 && i === n - 1 ? ' wide' : '') + (cap && b.sprintsToday >= S.meta.caps.sprintsPerDay ? ' warn' : '');
+      h += `<button class="tap${cls}" data-act="tap" data-i="${i}" data-v="1">${esc(v.label)}<span class="n">${c}</span>${cap}</button>`;
+    });
+    h += '</div>';
+    const last = ui.undo.length ? S.rows.find(r => r.id === ui.undo[ui.undo.length - 1]) : null;
+    h += `<div class="rec-foot"><button class="btn" data-act="undo" ${last ? '' : 'disabled'}>Undo${last ? ` last: ${esc(last.variable)}` : ''}</button><button class="btn" data-act="end">End session</button></div></div>`;
+    ui.pulse = null;
+    return h;
+  }
+
+  function viewPracticeEdit() {
+    const eg = ['e.g. carry', 'e.g. decide', 'e.g. defend', 'optional', 'optional', 'optional'];
+    let h = '<h1>Practice buttons</h1><p class="sub">Name 3 to 6 actions. Each name becomes one count button.</p>';
+    if (ui.flash) h += `<div class="banner">${esc(ui.flash)}</div>`;
+    for (let i = 0; i < 6; i++) h += `<input type="text" class="plab" id="pl${i}" maxlength="16" placeholder="${eg[i]}" value="${esc(ui.pLabels[i] || '')}" autocapitalize="off" autocorrect="off" aria-label="Button ${i + 1}">`;
+    h += '<div class="row" style="margin-top:12px"><button class="btn primary grow" data-act="practiceSave">Save</button><button class="btn" data-act="practiceCancel">Cancel</button></div>';
+    h += '<p class="sub">A button named <code>sprints</code> counts against the sprint caps. A renamed button starts a new count; earlier records stay in exports.</p>';
     return h;
   }
 
@@ -422,17 +459,48 @@
     return true;
   }
 
-  function leaveDrill() { timerReset(); wakeOff(); ui.drill = null; ui.undo = []; ui.flash = null; }
+  function leaveDrill() { timerReset(); wakeOff(); ui.drill = null; ui.undo = []; ui.flash = null; ui.pulse = null; }
+
+  function openDrill(d) {
+    ensureSession();
+    ui.drill = d; ui.undo = []; ui.flash = null;
+    timerReset();
+    ui.round = d.practice ? 1 : Math.max(0, ...rowsHere().map(r => r.round)) + 1;
+    wakeOn();
+  }
 
   const actions = {
     open(el) {
       const d = S.drills.find(x => x.name === el.dataset.name);
-      if (!d) return;
-      ensureSession();
-      ui.drill = d; ui.undo = []; ui.flash = null;
-      timerReset();
-      ui.round = Math.max(0, ...rowsHere().map(r => r.round)) + 1;
-      wakeOn();
+      if (d) openDrill(d);
+    },
+    practice() {
+      const p = practiceDrill();
+      if (p) openDrill(p); else { ui.pLabels = []; ui.flash = null; ui.pEdit = true; }
+    },
+    practiceEdit() {
+      const p = practiceDrill();
+      ui.pLabels = p ? p.variables.map(v => v.label) : [];
+      if (ui.drill) leaveDrill();
+      ui.pEdit = true;
+    },
+    practiceCancel() { ui.pEdit = false; ui.flash = null; },
+    practiceSave() {
+      ui.pLabels = [0, 1, 2, 3, 4, 5].map(i => $('#pl' + i).value.trim());
+      const labels = ui.pLabels.filter(Boolean);
+      if (labels.length < 3) { ui.flash = 'Name at least 3 actions.'; return; }
+      if (new Set(labels.map(l => l.toLowerCase())).size !== labels.length) { ui.flash = 'Two buttons share a name.'; return; }
+      let d = practiceDrill();
+      if (!d) {
+        if (S.drills.some(x => x.name === 'Practice')) { ui.flash = 'A drill named "Practice" exists. Rename that drill first.'; return; }
+        d = { name: 'Practice', contents: 'Action counts during practice', variables: [], setup: { timer: { mode: 'stopwatch' }, cues: [], gap: [2, 5] }, practice: true };
+        S.drills.push(d);
+      }
+      d.variables = labels.map(label => ({ label, type: 'count' }));
+      d.updated = C.isoLocal();
+      DB.put('drills', d);
+      ui.pEdit = false;
+      openDrill(d);
     },
     back() { leaveDrill(); },
     start() { ui.flash = null; timerStart(); },
@@ -441,6 +509,7 @@
       const v = ui.drill.variables[+el.dataset.i];
       const row = addRow(ui.drill.name, ui.round, v.label, +el.dataset.v, timer.start ? Math.round((Date.now() - timer.start) / 100) / 10 : null);
       ui.undo.push(row.id); ui.flash = null;
+      if (ui.drill.practice) ui.pulse = +el.dataset.i;
     },
     time(el) {
       if (!timer.start) { ui.flash = 'Start the stopwatch first.'; return; }
@@ -488,7 +557,8 @@
     sample() { ui.drillText = SAMPLE; ui.drillMsg = null; },
     saveDrills() {
       ui.drillText = $('#dtext').value;
-      const { drills, errors } = C.parseDrills(ui.drillText);
+      const parsed = C.parseDrills(ui.drillText), errors = parsed.errors;
+      const drills = parsed.drills.filter(d => d.name.toLowerCase() !== 'practice');
       const now = C.isoLocal();
       for (const d of drills) {
         d.updated = now;
@@ -499,6 +569,7 @@
       ui.drillMsg = '';
       if (drills.length) ui.drillMsg += `<div class="banner ok">Saved ${drills.length} drill${drills.length > 1 ? 's' : ''}: ${esc(drills.map(d => d.name).join(', '))}</div>`;
       for (const e of errors) ui.drillMsg += `<div class="banner err">Line ${e.line}: ${esc(e.message)}</div>`;
+      if (drills.length < parsed.drills.length) { errors.push({}); ui.drillMsg += '<div class="banner err">The name "Practice" belongs to practice mode. Pick another drill name.</div>'; }
       if (!drills.length && !errors.length) ui.drillMsg = '<div class="banner">The box is empty.</div>';
       if (!errors.length && drills.length) ui.drillText = '';
     },
