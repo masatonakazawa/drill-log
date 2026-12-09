@@ -144,6 +144,9 @@ main.fill { display: flex; flex-direction: column; padding-bottom: calc(16px + e
 .practice .pad.one { grid-template-columns: 1fr; }
 .practice .tap { min-height: 96px; font-size: 24px; overflow-wrap: anywhere; }
 .practice .tap .n { font-size: 52px; }
+.practice .tap:disabled { opacity: 0.4; }
+.practice .clockbox { margin: 4px 0 10px; }
+.practice .clockbox .btn { min-height: 52px; font-size: 20px; }
 /* each practice button = a rounded box in its own colour (border + light tint) */
 .practice .tap { border: 4px solid var(--c, var(--border)); border-radius: 20px; background: color-mix(in srgb, var(--c, transparent) 14%, var(--surface)); }
 .practice .tap:active { background: color-mix(in srgb, var(--c, transparent) 32%, var(--surface)); }

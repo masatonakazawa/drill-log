@@ -143,13 +143,42 @@ test('wide table: one line per round, empty cells, quartiles, session pain', () 
     mk('', 0, 'pain', 2, '2026-12-10#1'),
   ];
   const lines = C.toWide(rs, drills).trim().split('\r\n');
-  assert.strictEqual(lines[0], 'date,session,device,drill,round,gate hit,gate miss,gate %,calls,sprints,time10m median,"time10m [max, Q3, Q1, min]",carry,pain,note');
+  assert.strictEqual(lines[0], 'date,session,device,drill,round,start,end,minutes,gate hit,gate miss,gate %,calls,sprints,time10m median,"time10m [max, Q3, Q1, min]",carry,pain,note');
   assert.strictEqual(lines.length, 6);
-  assert.strictEqual(lines[1], '2026-12-09,1,ipad,Baseline 10 m sprint,1,,,,,,2.4,"[3, 2.6, 2.2, 2]",,1,"tired, late"');
-  assert.strictEqual(lines[2], '2026-12-09,1,ipad,Old drill,1,,,,,,,,1,1,"tired, late"');
-  assert.strictEqual(lines[3], '2026-12-09,1,ipad,Wall two-touch,1,2,1,67,2,,,,,1,"tired, late"');
-  assert.strictEqual(lines[4], '2026-12-09,1,ipad,Wall two-touch,2,0,1,0,,,,,,1,"tired, late"');
-  assert.strictEqual(lines[5], '2026-12-10,1,ipad,,,,,,,,,,,2,');
+  assert.strictEqual(lines[1], '2026-12-09,1,ipad,Baseline 10 m sprint,1,10:00:00,10:00:00,0,,,,,,2.4,"[3, 2.6, 2.2, 2]",,1,"tired, late"');
+  assert.strictEqual(lines[2], '2026-12-09,1,ipad,Old drill,1,10:00:00,10:00:00,0,,,,,,,,1,1,"tired, late"');
+  assert.strictEqual(lines[3], '2026-12-09,1,ipad,Wall two-touch,1,10:00:00,10:00:00,0,2,1,67,2,,,,,1,"tired, late"');
+  assert.strictEqual(lines[4], '2026-12-09,1,ipad,Wall two-touch,2,10:00:00,10:00:00,0,0,1,0,,,,,,1,"tired, late"');
+  assert.strictEqual(lines[5], '2026-12-10,1,ipad,,,,,,,,,,,,,,2,');
+});
+
+test('round span: practice markers, stopwatch start, markers stay out of stats', () => {
+  const mk = (time, round, variable, value, t = null, drill = 'Practice') => ({ id: Math.random(), device: 'ipad', time, session: '2026-12-09#1', drill, round, variable, value, t });
+  const rs = [
+    mk('2026-12-09T16:00:00-08:00', 1, C.MARK_START, null),
+    mk('2026-12-09T16:05:00-08:00', 1, 'glue', 1), mk('2026-12-09T16:20:00-08:00', 1, 'glue', 1), mk('2026-12-09T16:21:00-08:00', 1, 'bounce', 1),
+    mk('2026-12-09T16:30:00-08:00', 1, C.MARK_END, null),
+    mk('2026-12-09T16:40:00-08:00', 2, C.MARK_START, null), mk('2026-12-09T16:52:30-08:00', 2, 'glue', 1), // no END → the last tap ends the block
+    mk('2026-12-09T17:00:10-08:00', 1, 'gate', 1, 10, 'Wall two-touch'), mk('2026-12-09T17:00:30-08:00', 1, 'gate', 0, 30, 'Wall two-touch'),
+  ];
+  assert.deepStrictEqual(C.roundSpan(rs.slice(0, 5)), { start: '16:00:00', end: '16:30:00', minutes: 30 });
+  assert.deepStrictEqual(C.roundSpan(rs.slice(5, 7)), { start: '16:40:00', end: '16:52:30', minutes: 12.5 });
+  assert.deepStrictEqual(C.roundSpan(rs.slice(7)), { start: '17:00:00', end: '17:00:30', minutes: 0.5 });
+  // practice: one line per block × button, 0 lines for untapped buttons of the set, a retired button (old) only where tapped
+  const practice = { name: 'Practice', practice: true, variables: [{ label: 'glue', type: 'count' }, { label: 'bounce', type: 'count' }] };
+  rs.push(mk('2026-12-09T16:45:00-08:00', 2, 'old', 1));
+  assert.deepStrictEqual(C.toWide(rs, [practice]).trim().split('\r\n'), [
+    'date,session,device,drill,round,start,end,minutes,count,gate hit,gate miss,gate %,pain,note',
+    '2026-12-09,1,ipad,practice.bounce,1,16:00:00,16:30:00,30,1,,,,,',
+    '2026-12-09,1,ipad,practice.bounce,2,16:40:00,16:52:30,12.5,0,,,,,',
+    '2026-12-09,1,ipad,practice.glue,1,16:00:00,16:30:00,30,2,,,,,',
+    '2026-12-09,1,ipad,practice.glue,2,16:40:00,16:52:30,12.5,1,,,,,',
+    '2026-12-09,1,ipad,practice.old,2,16:40:00,16:52:30,12.5,1,,,,,',
+    '2026-12-09,1,ipad,Wall two-touch,1,17:00:00,17:00:30,0.5,,1,1,50,,',
+  ]);
+  rs.pop();
+  assert.deepStrictEqual(C.roundStats(rs.slice(0, 7)).map(r => Object.keys(r.vars)), [['glue', 'bounce'], ['glue']]);
+  assert.ok(!C.toMD(rs, [practice]).includes('@start'));
 });
 
 console.log(`\n${n} tests passed`);

@@ -1,6 +1,6 @@
 // Offline cache: serve the cached copy at once, refresh the cache in the background.
 // Raise VERSION with every release so devices pick up the new files.
-const VERSION = 'drill-log-v4';
+const VERSION = 'drill-log-v5';
 const FILES = ['./', 'index.html', 'style.css', 'core.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {

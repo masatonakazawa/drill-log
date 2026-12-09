@@ -132,6 +132,33 @@
 
   const dateOf = row => row.time.slice(0, 10);
 
+  // ---------- round start / end ----------
+  // Practice blocks carry two marker records (START and END presses). Markers are no variables: stats and tables skip them.
+  const MARK_START = '@start', MARK_END = '@end';
+  const isMark = r => r.variable === MARK_START || r.variable === MARK_END;
+
+  /** Wall clock HH:MM:SS at epoch ms, in the UTC offset written in the ISO string. */
+  function clockAt(ms, iso) {
+    const m = /([+-])(\d\d):(\d\d)$/.exec(iso);
+    const off = m ? (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +m[3]) : 0;
+    return new Date(ms + off * 60000).toISOString().slice(11, 19);
+  }
+
+  /**
+   * Start, end and length of one round (rows = every record of the round, markers included).
+   * Start = the START marker, else the earliest stopwatch START (record time minus its clock value t), else the first record.
+   * End = the END marker, else the last record.
+   */
+  function roundSpan(rows) {
+    const at = r => Date.parse(r.time);
+    const ok = rows.filter(r => r.time && !Number.isNaN(at(r)));
+    if (!ok.length) return { start: '', end: '', minutes: '' };
+    const starts = ok.filter(r => r.variable === MARK_START), ends = ok.filter(r => r.variable === MARK_END);
+    const a = starts.length ? Math.min(...starts.map(at)) : Math.min(...ok.map(r => at(r) - (typeof r.t === 'number' ? r.t * 1000 : 0)));
+    const b = Math.max(a, ends.length ? Math.max(...ends.map(at)) : Math.max(...ok.map(at)));
+    return { start: clockAt(a, ok[0].time), end: clockAt(b, ok[0].time), minutes: Math.round(((b - a) / 60000) * 100) / 100 };
+  }
+
   /** Monday of the week that holds the date (YYYY-MM-DD). */
   function weekStart(dateStr) {
     const [y, m, d] = dateStr.split('-').map(Number);
@@ -173,6 +200,7 @@
   function roundStats(rows) {
     const map = new Map();
     for (const r of rows) {
+      if (isMark(r)) continue;
       if (!map.has(r.round)) map.set(r.round, {});
       const vars = map.get(r.round);
       const s = vars[r.variable] || (vars[r.variable] = { n: 0, hits: 0, misses: 0, values: [] });
@@ -325,7 +353,7 @@
       for (const [drillName, drs] of groupBy(rs.filter(r => r.drill), r => r.drill)) {
         const def = defs.get(drillName);
         const labels = def ? def.variables.map(v => v.label) : [];
-        for (const r of drs) if (!labels.includes(r.variable)) labels.push(r.variable);
+        for (const r of drs) if (!isMark(r) && !labels.includes(r.variable)) labels.push(r.variable);
         const typeOf = label => {
           const v = def && def.variables.find(x => x.label === label);
           return v ? v.type : inferType(drs.filter(r => r.variable === label).map(r => r.value));
@@ -365,13 +393,18 @@
    * Spreadsheet layout: one line per session × device × drill × round, one column set per variable.
    * hit/miss → hit, miss, %; count → sum; time / number / scale → median and "[max, Q3, Q1, min]"; note → text.
    * A variable with no taps in a round leaves its cells empty. Session pain and note repeat on each line of the session.
+   * start / end / minutes = the round's span (see roundSpan); count ÷ minutes gives a frequency.
+   * Practice differs: one line per block × button, drill = "practice.<button>", the taps in the column `count`.
+   * A button of the current set with no taps in a block gets a 0 line; no rate is computed across buttons.
    */
   function toWide(rows, drills) {
     const defs = new Map(drills.map(d => [d.name, d]));
     const kind = t => (t === 'hit/miss' ? 'hm' : t === 'count' ? 'count' : t === 'note' ? 'note' : 'num');
     const r2 = v => Math.round(v * 100) / 100;
     const real = rows.filter(r => r.drill);
-    const byDrill = groupBy(real, r => r.drill);
+    const isPractice = name => !!(defs.get(name) && defs.get(name).practice);
+    const byDrill = groupBy(real.filter(r => !isPractice(r.drill)), r => r.drill);
+    const hasPractice = real.some(r => isPractice(r.drill));
     const kinds = new Map(); // drill + label → kind
     const groups = [], seen = new Set();
     const add = (drill, label, k) => {
@@ -380,11 +413,12 @@
     };
     for (const d of drills) if (byDrill.has(d.name)) for (const v of d.variables) add(d.name, v.label, kind(v.type));
     for (const [name, drs] of byDrill) {
-      for (const [label, rs] of groupBy(drs, r => r.variable)) {
+      for (const [label, rs] of groupBy(drs.filter(r => !isMark(r)), r => r.variable)) {
         if (!kinds.has(name + '\u0000' + label)) add(name, label, kind(inferType(rs.map(r => r.value))));
       }
     }
-    const header = ['date', 'session', 'device', 'drill', 'round'];
+    const header = ['date', 'session', 'device', 'drill', 'round', 'start', 'end', 'minutes'];
+    if (hasPractice) header.push('count');
     for (const g of groups) {
       if (g.kind === 'hm') header.push(`${g.label} hit`, `${g.label} miss`, `${g.label} %`);
       else if (g.kind === 'num') header.push(`${g.label} median`, `${g.label} [max, Q3, Q1, min]`);
@@ -394,16 +428,26 @@
 
     const sKey = r => r.session + '\u0000' + (r.device || '');
     const sessionRows = groupBy(rows.filter(r => !r.drill), sKey);
-    const units = [...groupBy(real, r => [sKey(r), r.drill, r.round].join('\u0000')).values()];
-    for (const [k, rs] of sessionRows) if (!real.some(r => sKey(r) === k)) units.push([{ ...rs[0], drill: '', round: '' }]);
-    units.sort((a, b) => sessionOrder(a[0].session, b[0].session) || String(a[0].device).localeCompare(String(b[0].device))
-      || a[0].drill.localeCompare(b[0].drill) || a[0].round - b[0].round);
+    const rounds = [...groupBy(real, r => [sKey(r), r.drill, r.round].join('\u0000')).values()];
+    // unit = { u: the records of one round, drill: the name on the line, button: the practice button or null }
+    const units = [];
+    for (const u of rounds) {
+      if (!isPractice(u[0].drill)) { units.push({ u, drill: u[0].drill, button: null }); continue; }
+      const buttons = defs.get(u[0].drill).variables.map(v => v.label);
+      for (const r of u) if (!isMark(r) && !buttons.includes(r.variable)) buttons.push(r.variable);
+      for (const button of buttons) units.push({ u, drill: 'practice.' + button, button });
+    }
+    for (const [k, rs] of sessionRows) if (!real.some(r => sKey(r) === k)) units.push({ u: [{ ...rs[0], drill: '', round: '' }], drill: '', button: null });
+    units.sort((a, b) => sessionOrder(a.u[0].session, b.u[0].session) || String(a.u[0].device).localeCompare(String(b.u[0].device))
+      || a.drill.localeCompare(b.drill) || a.u[0].round - b.u[0].round);
 
-    const lines = units.map(u => {
+    const lines = units.map(({ u, drill, button }) => {
       const f = u[0], [date, n] = f.session.split('#');
-      const line = [date, n || 1, f.device || '', f.drill, f.round];
+      const span = f.drill ? roundSpan(u) : { start: '', end: '', minutes: '' };
+      const line = [date, n || 1, f.device || '', drill, f.round, span.start, span.end, span.minutes];
+      if (hasPractice) line.push(button === null ? '' : sum(u.filter(r => r.variable === button).map(r => num(r.value))));
       for (const g of groups) {
-        const mine = f.drill && kinds.get(f.drill + '\u0000' + g.label) === g.kind ? u.filter(r => r.variable === g.label) : [];
+        const mine = f.drill && button === null && kinds.get(f.drill + '\u0000' + g.label) === g.kind ? u.filter(r => r.variable === g.label) : [];
         if (g.kind === 'hm') {
           const h = mine.filter(r => r.value === 1).length, m = mine.filter(r => r.value === 0).length;
           if (h + m) line.push(h, m, Math.round((h / (h + m)) * 100)); else line.push('', '', '');
@@ -439,7 +483,7 @@
   const Core = {
     DEFAULT_CAPS, detectDelim, splitLine, parseDrills, drillToLine, varToText, setupToText,
     isoLocal, weekStart, budget, roundStats, roundScores, metricsFor, sessionMetric, trend, weekly,
-    toCSV, toWide, toJSON, toMD, merge, sessionOrder,
+    toCSV, toWide, toJSON, toMD, merge, sessionOrder, MARK_START, MARK_END, isMark, roundSpan,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;

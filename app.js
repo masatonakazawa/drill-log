@@ -63,7 +63,7 @@
     const ua = navigator.userAgent;
     if (/iPhone/.test(ua)) return 'iphone';
     if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ipad';
-    return 'device';
+    return 'desktop'; // rule: no name and not an iPhone / iPad = the desktop
   }
 
   // ---------- session ----------
@@ -83,6 +83,20 @@
   const stopVar = d => (d && d.setup.timer.mode === 'stopwatch' && d.variables.find(v => v.type === 'time')) || null;
   const sprintVar = d => d.variables.find(v => v.type === 'count' && v.label.toLowerCase() === 'sprints') || null;
   const lastUndo = () => { const id = [].concat(ui.undo[ui.undo.length - 1] || [])[0]; return id ? S.rows.find(r => r.id === id) || null : null; };
+
+  // Practice block = the stretch between a START and an END press; each block is one round (→ one spreadsheet line).
+  // The open block is read from the records, so a reload or a visit to another screen keeps the block running.
+  function openBlock() {
+    const p = practiceDrill(), s = sessionId();
+    if (!p || !s) return null;
+    const rs = S.rows.filter(r => r.session === s && r.drill === p.name);
+    const start = rs.filter(r => r.variable === C.MARK_START).sort((a, b) => b.round - a.round)[0];
+    return start && !rs.some(r => r.round === start.round && r.variable === C.MARK_END) ? start : null;
+  }
+  const practiceRound = () => { const ob = openBlock(); return ob ? ob.round : Math.max(1, ...rowsHere().map(r => r.round)); };
+  const markName = r => (r.variable === C.MARK_START ? 'START' : r.variable === C.MARK_END ? 'END' : r.variable);
+  const mmss = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  setInterval(() => { const el = $('#pclock'); if (el) el.textContent = mmss(Date.now() - +el.dataset.t0); }, 1000);
 
   function addRow(drill, round, variable, value, t) {
     const row = { id: uid(), device: S.meta.device, time: C.isoLocal(), session: ensureSession(), drill, round, variable, value, t };
@@ -212,7 +226,7 @@
       ? `<div class="card"><div class="row"><div class="grow"><div class="name">Session ${esc(s.replace('#', ' · #'))}</div><div class="sub">${esc(budgetLine(b))}</div></div><button class="btn" data-act="end">End session</button></div></div>`
       : `<p class="sub">Tap a drill → a session starts. ${esc(budgetLine(b))}</p>`;
     const p = practiceDrill();
-    const pn = s && p ? S.rows.filter(r => r.session === s && r.drill === p.name).length : 0;
+    const pn = s && p ? S.rows.filter(r => r.session === s && r.drill === p.name && !C.isMark(r)).length : 0;
     h += `<button class="card practice-card" data-act="practice"><div class="name">Practice</div><div class="sub">${p ? esc(p.variables.map(v => v.label).join(' · ')) : 'Set up 3 to 6 action buttons → tap to count each action.'}</div>${pn ? `<div class="sub muted">${pn} taps this session</div>` : ''}</button>`;
     if (!drills.length) return h + '<div class="card">No drills yet. Open <b>Drills</b> and paste a drill line, or load the samples there.</div>';
     for (const d of drills) {
@@ -278,22 +292,27 @@
   const resetBtn = n => `<button class="btn danger" data-act="reset" ${n ? '' : 'disabled'}>${ui.confirmDel === 'reset' ? `Tap again → delete ${n} record${n === 1 ? '' : 's'}` : 'Reset'}</button>`;
 
   function viewPractice() {
-    const d = ui.drill, here = rowsHere(), n = d.variables.length;
+    const d = ui.drill, all = rowsHere(), here = all.filter(r => !C.isMark(r)), n = d.variables.length;
+    const ob = openBlock(), block = all.filter(r => r.round === ui.round), taps = block.filter(r => !C.isMark(r));
     const b = C.budget(S.rows, sessionId(), today(), S.meta.caps);
     let h = '<div class="practice"><div class="rec-head"><button class="btn" data-act="back">‹ Back</button><h1>Practice</h1><button class="btn" data-act="practiceEdit">Edit buttons</button></div>';
-    h += `<p class="sub">${here.length} action${here.length === 1 ? '' : 's'} this session</p>`;
+    let line;
+    if (ob) line = `Block ${ob.round} · started ${esc(ob.time.slice(11, 16))} · <span id="pclock" data-t0="${Date.parse(ob.time)}">${mmss(Date.now() - Date.parse(ob.time))}</span>`;
+    else if (block.some(r => r.variable === C.MARK_END)) { const sp = C.roundSpan(block); line = `Block ${ui.round} ended · ${esc(sp.start.slice(0, 5))} → ${esc(sp.end.slice(0, 5))} · ${sp.minutes} min`; }
+    else line = 'Press START when you begin to watch.';
+    h += `<div class="clockbox"><div class="sub">${line} · ${here.length} action${here.length === 1 ? '' : 's'} this session</div><button class="btn primary" data-act="${ob ? 'pEnd' : 'pStart'}">${ob ? 'END block' : all.length ? 'START next block' : 'START'}</button></div>`;
     for (const w of b.warnings) h += `<div class="banner">${esc(w)}</div>`;
     if (ui.flash) h += `<div class="banner">${esc(ui.flash)}</div>`;
     h += `<div class="pad${n === 3 ? ' one' : ''}">`;
     d.variables.forEach((v, i) => {
-      const c = here.filter(r => r.variable === v.label).length;
+      const c = taps.filter(r => r.variable === v.label).length;
       const cap = v.label === 'sprints' ? `<span class="s">today ${b.sprintsToday}/${S.meta.caps.sprintsPerDay}</span>` : '';
       const cls = (i === ui.pulse ? ' pulse' : '') + (n > 3 && n % 2 && i === n - 1 ? ' wide' : '') + (cap && b.sprintsToday >= S.meta.caps.sprintsPerDay ? ' warn' : '');
-      h += `<button class="tap c${i % 6}${cls}" data-act="tap" data-i="${i}" data-v="1">${esc(v.label)}<span class="n">${c}</span>${cap}</button>`;
+      h += `<button class="tap c${i % 6}${cls}" data-act="tap" data-i="${i}" data-v="1" ${ob ? '' : 'disabled'}>${esc(v.label)}<span class="n">${c}</span>${cap}</button>`;
     });
     h += '</div>';
     const last = lastUndo();
-    h += `<div class="rec-foot"><button class="btn" data-act="undo" ${last ? '' : 'disabled'}>Undo${last ? ` last: ${esc(last.variable)}` : ''}</button>${resetBtn(here.length)}<button class="btn" data-act="end">End session</button></div></div>`;
+    h += `<div class="rec-foot"><button class="btn" data-act="undo" ${last ? '' : 'disabled'}>Undo${last ? ` last: ${esc(markName(last))}` : ''}</button>${resetBtn(all.length)}<button class="btn" data-act="end">End session</button></div></div>`;
     ui.pulse = null;
     return h;
   }
@@ -425,7 +444,7 @@
     h += `<div><label for="xfrom">From</label><input type="date" id="xfrom"></div><div><label for="xto">To</label><input type="date" id="xto"></div>`;
     h += `<div><label for="xdrill">Drill</label><select id="xdrill"><option value="">All drills</option>${S.drills.map(d => `<option>${esc(d.name)}</option>`).join('')}</select></div></div>`;
     h += '<div class="row" style="margin-top:12px"><button class="btn primary" data-act="export" data-f="json">JSON (backup)</button><button class="btn" data-act="export" data-f="wide">Spreadsheet</button><button class="btn" data-act="export" data-f="csv">Raw CSV</button><button class="btn" data-act="export" data-f="md">Markdown</button></div>';
-    h += '<p class="sub">Empty dates = everything. JSON carries drills + records and can be imported. Spreadsheet = a CSV table with one line per round and one column set per variable; Raw CSV = one line per tap.</p></div>';
+    h += '<p class="sub">Empty dates = everything. JSON carries drills + records and can be imported. Spreadsheet = a CSV table with one line per round (start, end, minutes) and one column set per variable, practice as one line per block and button; Raw CSV = one line per tap.</p></div>';
     h += '<h2>Import</h2><div class="card"><input type="file" id="imp" accept=".json,application/json"><p class="sub">Merges a JSON export from another device. Existing records stay; duplicates are skipped.</p></div>';
     h += `<h2>This device</h2><div class="card"><label for="dev">Device name (saved in every record)</label><input type="text" id="dev" value="${esc(S.meta.device)}" autocapitalize="off">`;
     h += '<div class="row">';
@@ -479,7 +498,7 @@
     ensureSession();
     ui.drill = d; ui.undo = []; ui.flash = null;
     timerReset();
-    ui.round = d.practice ? 1 : Math.max(0, ...rowsHere().map(r => r.round)) + 1;
+    ui.round = d.practice ? practiceRound() : Math.max(0, ...rowsHere().map(r => r.round)) + 1;
     wakeOn();
   }
 
@@ -517,6 +536,15 @@
       openDrill(d);
     },
     back() { leaveDrill(); },
+    pStart() {
+      if (openBlock()) return;
+      if (rowsHere().some(r => r.round === ui.round)) ui.round++; // a used round stays closed → the new block gets its own line
+      ui.undo.push(addRow(ui.drill.name, ui.round, C.MARK_START, null, null).id); ui.flash = null;
+    },
+    pEnd() {
+      const ob = openBlock();
+      if (ob) ui.undo.push(addRow(ob.drill, ob.round, C.MARK_END, null, null).id);
+    },
     start() { ui.flash = null; timerStart(); },
     stop() {
       const was = timer.running, tv = stopVar(ui.drill);
@@ -530,6 +558,7 @@
     },
     tap(el) {
       const v = ui.drill.variables[+el.dataset.i];
+      if (ui.drill.practice && !openBlock()) { ui.flash = 'Press START first.'; return; }
       const row = addRow(ui.drill.name, ui.round, v.label, +el.dataset.v, stamp());
       ui.undo.push(row.id); ui.flash = null;
       if (ui.drill.practice) ui.pulse = +el.dataset.i;
@@ -558,6 +587,7 @@
       const ids = [].concat(id); // a STOP that saved a time and a sprint undoes as one step
       S.rows = S.rows.filter(r => !ids.includes(r.id));
       DB.delMany('rows', ids);
+      if (ui.drill && ui.drill.practice) ui.round = practiceRound(); // an undone START or END moves the current block
     },
     reset() {
       if (ui.confirmDel !== 'reset') { ui.confirmDel = 'reset'; return; }
@@ -577,6 +607,8 @@
     pain(el) { endPain = +el.dataset.v; endModal(); return false; },
     endSave() {
       const s = sessionId(), note = $('#endnote').value.trim();
+      const ob = openBlock();
+      if (ob) addRow(ob.drill, ob.round, C.MARK_END, null, null); // End session closes a running practice block
       if (endPain !== null) addRow('', 0, 'pain', endPain, null);
       if (note) addRow('', 0, 'note', note, null);
       if (ui.drill) leaveDrill();
@@ -707,7 +739,7 @@
     } catch (e) {
       S.storageError = String(e && e.message || e);
     }
-    if (!S.meta.device) { S.meta.device = guessDevice(); saveMeta(); }
+    if (!S.meta.device || S.meta.device === 'device') { S.meta.device = guessDevice(); saveMeta(); }
     ready = true;
     render();
     try { if (navigator.storage && navigator.storage.persist) S.persisted = await navigator.storage.persist(); } catch (e) { /* ignore */ }
